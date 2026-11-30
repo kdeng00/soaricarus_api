@@ -1,0 +1,103 @@
+name: Deploy
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Install rust
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: 1.99.1
+          components: cargo
+      - uses: Swatinem/rust-cache@v2
+      - name: Deploy core
+        env:
+          BUCKET_NAME: ${{ secrets.VCS_BUCKET_NAME }}
+          ENDPOINT_URL: ${{ secrets.VCS_ENDPOINT_URL }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.VCS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.VCS_SECRET_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.VCS_REGION }}
+        id: deploy_core
+        run: |
+          echo "Installing curl and unzip"
+          sudo apt update
+          sudo apt install curl unzip -y
+
+          echo "Installing awscli"
+          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          unzip awscliv2.zip
+          sudo ./aws/install
+
+          mkdir -p ~/.ssh
+          echo "${{ secrets.MYREPO_TOKEN }}" > ~/.ssh/soaricarus_models_deploy_key
+          chmod 600 ~/.ssh/soaricarus_models_deploy_key
+          ssh-keyscan ${{ secrets.MYHOST }} >> ~/.ssh/known_hosts
+
+          eval $(ssh-agent -s)
+          ssh-add -v ~/.ssh/soaricarus_models_deploy_key
+
+          echo "Building binary"
+          cargo build --release
+
+          VERSION=$(grep '^version = "' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          PROJECT_COMMIT_HASH=$(git rev-parse HEAD | cut -c 1-10)
+          FULL_VERSION="v$VERSION-$PROJECT_COMMIT_HASH-961"
+
+          TARGET_DIR="target/release"
+          TARGET_FILE=soaricarus_api
+          file "$TARGET_DIR/$TARGET_FILE"
+
+          echo "Copying migrations to $TARGET_DIR"
+          cp -r migrations "$TARGET_DIR"
+
+          echo "Entering $TARGET_DIR"
+          cd $TARGET_DIR
+
+          MIGRATIONS_DIR="migrations"
+          MIGRATIONS_FILE_NAME="migrations-$FULL_VERSION.tar.xz"
+          if [ -d "$MIGRATIONS_DIR" ]; then
+            echo "Migrations dir: $MIGRATIONS_DIR"
+            tar -cvf - -C "$MIGRATIONS_DIR/.." "migrations" | xz -9e --memlimit-compress=80% -v -T0 > $MIGRATIONS_FILE_NAME
+            file $MIGRATIONS_FILE_NAME
+          fi
+
+          echo "Creating sha256"
+          TARGET_SHA=$(sha256sum -b $TARGET_FILE | awk '{print $1}')
+          echo "SHA256 sum $TARGET_SHA"
+          TARGET_SHA_FILE="$TARGET_FILE-$FULL_VERSION.sha"
+          echo $TARGET_SHA > $TARGET_SHA_FILE
+          file $TARGET_SHA_FILE
+
+          echo "Compressing"
+          COMPRESSED_FILE="$TARGET_FILE-$FULL_VERSION.tar.xz"
+          tar -cvf - $TARGET_FILE | xz -9e --memlimit-compress=80% -v -T0 > $COMPRESSED_FILE
+          file $COMPRESSED_FILE
+
+          echo "Creating notification file"
+          NOTIFICATION_FILE="notification-dev"
+          echo "$FULL_VERSION" > $NOTIFICATION_FILE
+
+          echo "Uploading files"
+          echo "Uploading notification file"
+          UPLOAD_BASE="updates/$TARGET_FILE"
+          PATH_TO_UPLOAD="$UPLOAD_BASE/$NOTIFICATION"
+          aws --endpoint-url=$ENDPOINT_URL s3 cp $NOTIFICATION_FILE s3://$BUCKET_NAME/$PATH_TO_UPLOAD
+          echo "Uploading compressed binary"
+          PATH_TO_UPLOAD="$UPLOAD_BASE/builds/$COMPRESSED_FILE"
+          aws --endpoint-url=$ENDPOINT_URL s3 cp $COMPRESSED_FILE s3://$BUCKET_NAME/$PATH_TO_UPLOAD
+          echo "Uploading binary sha"
+          PATH_TO_UPLOAD="$UPLOAD_BASE/builds/$TARGET_SHA_FILE"
+          aws --endpoint-url=$ENDPOINT_URL s3 cp $TARGET_SHA_FILE s3://$BUCKET_NAME/$PATH_TO_UPLOAD
+
+          echo "Uploading migrations"
+          PATH_TO_UPLOAD="$UPLOAD_BASE/builds/$MIGRATIONS_FILE_NAME"
+          aws --endpoint-url=$ENDPOINT_URL s3 cp $MIGRATIONS_FILE_NAME s3://$BUCKET_NAME/$PATH_TO_UPLOAD
