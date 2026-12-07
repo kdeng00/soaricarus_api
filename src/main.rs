@@ -2565,11 +2565,13 @@ mod tests {
                 ..Default::default()
             };
 
-            match simodels::song::io::to_data(&song) {
-                Ok(song_data) => match simodels::coverart::io::to_data(&coverart) {
-                    Ok(coverart_data) => Ok((song_data, coverart_data)),
-                    Err(err) => Err(err),
-                },
+            match simodels::io::to_data(&simodels::io::File::Song(song)) {
+                Ok(song_data) => {
+                    match simodels::io::to_data(&simodels::io::File::CoverArt(coverart)) {
+                        Ok(coverart_data) => Ok((song_data, coverart_data)),
+                        Err(err) => Err(err),
+                    }
+                }
                 Err(err) => Err(err),
             }
         }

@@ -1,10 +1,7 @@
 use sqlx::Row;
 
 pub mod status {
-    pub const PENDING: &str = "pending";
-    pub const READY: &str = "ready";
-    pub const PROCESSING: &str = "processing";
-    pub const DONE: &str = "done";
+    pub use simodels::constants::song_queue::{DONE, PENDING, PROCESSING, READY};
 
     pub async fn is_valid(status: &str) -> bool {
         status == PENDING || status == PROCESSING || status == DONE || status == READY

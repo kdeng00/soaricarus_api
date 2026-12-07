@@ -495,7 +495,7 @@ pub mod queue {
                                     for item in &playback_queue_items {
                                         match playback_repo::item::update_index(
                                             &pool,
-                                            &item,
+                                            item,
                                             item.queue_index,
                                         )
                                         .await
