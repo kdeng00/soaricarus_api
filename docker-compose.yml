@@ -85,7 +85,7 @@ services:
 
   # --- storage service ---
   maze:
-    image: dxflrs/garage:v2.3.0  # Use official Garage image
+    image: dxflrs/garage:v2.4.0  # Use official Garage image
     container_name: maze
     restart: unless-stopped
     environment:
