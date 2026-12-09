@@ -35,8 +35,11 @@ pub mod response {
 }
 
 pub mod endpoint {
-    use axum::response::IntoResponse;
+    use axum::{Extension, extract, http, response};
+    use response::IntoResponse;
+    use response::Response as AxumResponse;
 
+    use super::super::endpoints;
     use crate::repo;
     use crate::repo::queue as repo_queue;
 
@@ -239,7 +242,7 @@ pub mod endpoint {
     /// Endpoint to download cover art
     #[utoipa::path(
         get,
-        path = super::super::endpoints::DOWNLOADCOVERART,
+        path = endpoints::DOWNLOADCOVERART,
         params(
             ("id" = uuid::Uuid, Path, description = "Cover art Id")
             ),
@@ -249,71 +252,61 @@ pub mod endpoint {
         )
     )]
     pub async fn download_coverart(
-        axum::Extension(pool): axum::Extension<sqlx::PgPool>,
-        axum::extract::Path(id): axum::extract::Path<uuid::Uuid>,
-    ) -> (axum::http::StatusCode, axum::response::Response) {
+        Extension(pool): Extension<sqlx::PgPool>,
+        extract::Path(id): extract::Path<uuid::Uuid>,
+    ) -> (http::StatusCode, AxumResponse) {
+        let coverart = match repo::coverart::get_coverart(&pool, &id).await {
+            Ok(coverart) => coverart,
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+            }
+        };
+
         let lab_config = crate::util::maze::get_config();
         let lr = labyrinth::Labyrinth { config: lab_config };
+        let data = match lr.download(&coverart.file_key).await {
+            Ok(data) => data,
+            Err(_err) => {
+                return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+            }
+        };
 
-        match repo::coverart::get_coverart(&pool, &id).await {
-            Ok(coverart) => match lr.download(&coverart.file_key).await {
-                Ok(data) => {
-                    let (file_type, img_type) =
-                        match simeta::detection::coverart::file_type_from_data(&data) {
-                            Ok(file_type) => {
-                                if file_type.file_type
-                                    == simeta::detection::coverart::constants::JPEG_TYPE
-                                {
-                                    (file_type, simodels::types::CoverArtType::JpegExtension)
-                                } else if file_type.file_type
-                                    == simeta::detection::coverart::constants::JPG_TYPE
-                                {
-                                    (file_type, simodels::types::CoverArtType::JpgExtension)
-                                } else if file_type.file_type
-                                    == simeta::detection::coverart::constants::PNG_TYPE
-                                {
-                                    (file_type, simodels::types::CoverArtType::PngExtension)
-                                } else {
-                                    return (
-                                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                                        axum::response::Response::default(),
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                eprintln!("Error: {err:?}");
-                                return (
-                                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                                    axum::response::Response::default(),
-                                );
-                            }
-                        };
-                    let bytes = axum::body::Bytes::from(data);
-                    let mut response = bytes.into_response();
-                    let headers = response.headers_mut();
-                    let filename = simodels::coverart::generate_filename(img_type, true).unwrap();
-                    headers.insert(
-                        axum::http::header::CONTENT_TYPE,
-                        file_type.mime.parse().unwrap(),
+        let (file_type, img_type) = match simeta::detection::coverart::file_type_from_data(&data) {
+            Ok(file_type) => {
+                if file_type.file_type == simeta::detection::coverart::constants::JPEG_TYPE {
+                    (file_type, simodels::types::CoverArtType::JpegExtension)
+                } else if file_type.file_type == simeta::detection::coverart::constants::JPG_TYPE {
+                    (file_type, simodels::types::CoverArtType::JpgExtension)
+                } else if file_type.file_type == simeta::detection::coverart::constants::PNG_TYPE {
+                    (file_type, simodels::types::CoverArtType::PngExtension)
+                } else {
+                    return (
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        AxumResponse::default(),
                     );
-                    headers.insert(
-                        axum::http::header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{filename}\"")
-                            .parse()
-                            .unwrap(),
-                    );
-
-                    (axum::http::StatusCode::OK, response)
                 }
-                Err(_err) => (
-                    axum::http::StatusCode::NOT_FOUND,
-                    axum::response::Response::default(),
-                ),
-            },
-            Err(_err) => (
-                axum::http::StatusCode::NOT_FOUND,
-                axum::response::Response::default(),
-            ),
-        }
+            }
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                return (
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    AxumResponse::default(),
+                );
+            }
+        };
+        let bytes = axum::body::Bytes::from(data);
+        let mut response = bytes.into_response();
+        let headers = response.headers_mut();
+        let filename = simodels::coverart::generate_filename(img_type, true).unwrap();
+        headers.insert(http::header::CONTENT_TYPE, file_type.mime.parse().unwrap());
+        headers.insert(
+            http::header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\"")
+                .parse()
+                .unwrap(),
+        );
+
+        (http::StatusCode::OK, response)
     }
 }
