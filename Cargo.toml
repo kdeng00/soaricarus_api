@@ -14,6 +14,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.156" }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
+redis = { version = "1.8.4", features = ["tokio-comp"] }
 tower = { version = "0.5.3", features = ["full"] }
 tower-http = { version = "0.7.1", features = ["cors", "timeout"] }
 tracing-subscriber = "0.3.23"

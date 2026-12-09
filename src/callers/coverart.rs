@@ -36,8 +36,12 @@ pub mod response {
 
 pub mod endpoint {
     use axum::{Extension, extract, http, response};
+    use redis::AsyncTypedCommands;
     use response::IntoResponse;
     use response::Response as AxumResponse;
+    // :33use redis::TypedCommands;
+    use redis::Commands;
+    use redis::{ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo};
 
     use super::super::endpoints;
     use crate::repo;
@@ -263,12 +267,34 @@ pub mod endpoint {
             }
         };
 
-        let lab_config = crate::util::maze::get_config();
-        let lr = labyrinth::Labyrinth { config: lab_config };
-        let data = match lr.download(&coverart.file_key).await {
-            Ok(data) => data,
-            Err(_err) => {
-                return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+        let key = format!("coverart-{}", coverart.id);
+        let data = match get_from_cache(&key).await {
+            Ok(data) => {
+                if data.is_empty() {
+                    let lab_config = crate::util::maze::get_config();
+                    let lr = labyrinth::Labyrinth { config: lab_config };
+                    let data = match lr.download(&coverart.file_key).await {
+                        Ok(data) => data,
+                        Err(_err) => {
+                            return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+                        }
+                    };
+                    data
+                } else {
+                    data
+                }
+            }
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                let lab_config = crate::util::maze::get_config();
+                let lr = labyrinth::Labyrinth { config: lab_config };
+                let data = match lr.download(&coverart.file_key).await {
+                    Ok(data) => data,
+                    Err(_err) => {
+                        return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+                    }
+                };
+                data
             }
         };
 
@@ -308,5 +334,57 @@ pub mod endpoint {
         );
 
         (http::StatusCode::OK, response)
+    }
+
+    async fn get_from_cache(cache_key: &str) -> Result<Vec<u8>, redis::RedisError> {
+        let info = match rds_conn_info().await {
+            Ok(info) => info,
+            Err(err) => return Err(err),
+        };
+
+        let client = match redis::Client::open(info) {
+            Ok(client) => client,
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                std::process::exit(-2);
+            }
+        };
+
+        let mut con = match client.get_connection() {
+            Ok(con) => con,
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                std::process::exit(-1);
+            }
+        };
+
+        let a: Vec<u8> = con.get(cache_key)?;
+        Ok(a)
+    }
+
+    async fn rds_conn_info() -> Result<redis::ConnectionInfo, redis::RedisError> {
+        let env_address = sienvy::environment::get_env("REDIS_HOST");
+        let env_port = sienvy::environment::get_env("REDIS_PORT");
+        let env_username = sienvy::environment::get_env("REDIS_USERNAME");
+        let env_password = sienvy::environment::get_env("REDIS_PASSWORD");
+        let address = env_address.value;
+        let username = env_username.value;
+        let password = env_password.value;
+        let port = env_port.value.parse::<u16>().unwrap_or_else(|_| 6379);
+        let info = match ConnectionAddr::Tcp(address.to_string(), port).into_connection_info() {
+            Ok(info) => {
+                &info.set_redis_settings(
+                    RedisConnectionInfo::default()
+                        .set_username(username) // use your Redis user
+                        .set_password(password) // use your Redis password
+                        .set_db(0),
+                )
+            }
+            Err(err) => {
+                return Err(err);
+            }
+        };
+
+        Ok(info.clone())
     }
 }
