@@ -20,6 +20,8 @@ services:
         condition: service_started
       logledger_api:
         condition: service_started
+      daedulus:
+        condition: service_started
     networks:
       - soaricarus-network
     restart: unless-stopped
@@ -222,6 +224,46 @@ services:
     networks:
       - soaricarus-network
 
+  daedulus:
+    image: redis:8.12.0
+    container_name: daedulus
+    volumes:
+      - ./data:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+    env_file:
+      - .env
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-defaultpassword}
+      REDIS_USERNAME: ${REDIS_USERNAME:-default}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_HOST: ${REDIS_HOST:-localhost}
+    ports:
+      - "6379:6379"
+    command: sh -c 'redis-server /usr/local/etc/redis/redis.conf --requirepass "$${REDIS_PASSWORD}"'
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - soaricarus-network
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    sysctls:
+      - net.core.somaxconn=65535
 
 volumes:
   postgres_data:
