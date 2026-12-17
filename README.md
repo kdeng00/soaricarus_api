@@ -1,5 +1,5 @@
 # soaricarus_api
-Core web API for the soaricarus project.
+The core web API for the soaricarus project.
 
 
 ### Requires
@@ -7,7 +7,7 @@ Core web API for the soaricarus project.
 `songparser` v0.6.x
 
 ### Compatible with
-`sidm` v0.10.x  
+`sidm` v0.11.x  
 
 
 ## Getting Started
@@ -37,6 +37,20 @@ GARAGE_DEFAULT_SECRET_KEY - Secret key with a 32-bit hex string
 
 The other S3-related environment variables can be left as is for the sake of getting
 started.
+
+
+### Redis Setup
+In order for the system to work properly, some environment variables need to be set.
+
+```
+REDIS_USERNAME - default works to get up and running quickly
+REDIS_PASSWORD
+REDIS_HOST
+REDIS_PORT
+```
+
+Similar to the other portions of the system, simply copying from the 
+`.env.docker.sample` and rename it to `.env` to get going.
 
 
 Build containers

@@ -1,6 +1,6 @@
 [package]
 name = "soaricarus_api"
-version = "0.5.15"
+version = "0.5.16"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
@@ -12,11 +12,12 @@ axum-extra = { version = "0.12.6", features = ["cookie"] }
 openssl = { version = "0.10.82", features = ["vendored"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.156" }
-tokio = { version = "1.54.1", features = ["full"] }
+tokio = { version = "1.54.2", features = ["full"] }
 tokio-util = { version = "0.7.20", features = ["io"] }
+redis = { version = "1.8.5", features = ["tokio-comp"] }
 tower = { version = "0.5.3", features = ["full"] }
 tower-http = { version = "0.7.1", features = ["cors", "timeout"] }
-tracing-subscriber = "0.3.23"
+tracing-subscriber = "0.3.24"
 futures = { version = "0.3.34" }
 mime_guess = { version = "2.0.5" }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }

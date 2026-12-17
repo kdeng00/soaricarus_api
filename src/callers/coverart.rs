@@ -35,15 +35,22 @@ pub mod response {
 }
 
 pub mod endpoint {
-    use axum::response::IntoResponse;
+    use axum::{Extension, extract, http, response};
+    use response::IntoResponse;
+    use response::Response as AxumResponse;
 
+    use redis::{
+        AsyncTypedCommands, Commands, ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo,
+    };
+
+    use super::super::endpoints;
     use crate::repo;
     use crate::repo::queue as repo_queue;
 
     /// Endpoint to create cover art
     #[utoipa::path(
         post,
-        path = super::super::endpoints::CREATECOVERART,
+        path = endpoints::CREATECOVERART,
         request_body(
             content = super::request::create_coverart::Request,
             description = "Data required to create cover art",
@@ -239,7 +246,7 @@ pub mod endpoint {
     /// Endpoint to download cover art
     #[utoipa::path(
         get,
-        path = super::super::endpoints::DOWNLOADCOVERART,
+        path = endpoints::DOWNLOADCOVERART,
         params(
             ("id" = uuid::Uuid, Path, description = "Cover art Id")
             ),
@@ -249,71 +256,184 @@ pub mod endpoint {
         )
     )]
     pub async fn download_coverart(
-        axum::Extension(pool): axum::Extension<sqlx::PgPool>,
-        axum::extract::Path(id): axum::extract::Path<uuid::Uuid>,
-    ) -> (axum::http::StatusCode, axum::response::Response) {
-        let lab_config = crate::util::maze::get_config();
-        let lr = labyrinth::Labyrinth { config: lab_config };
+        Extension(pool): Extension<sqlx::PgPool>,
+        extract::Path(id): extract::Path<uuid::Uuid>,
+    ) -> (http::StatusCode, AxumResponse) {
+        let coverart = match repo::coverart::get_coverart(&pool, &id).await {
+            Ok(coverart) => coverart,
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+            }
+        };
 
-        match repo::coverart::get_coverart(&pool, &id).await {
-            Ok(coverart) => match lr.download(&coverart.file_key).await {
-                Ok(data) => {
-                    let (file_type, img_type) =
-                        match simeta::detection::coverart::file_type_from_data(&data) {
-                            Ok(file_type) => {
-                                if file_type.file_type
-                                    == simeta::detection::coverart::constants::JPEG_TYPE
-                                {
-                                    (file_type, simodels::types::CoverArtType::JpegExtension)
-                                } else if file_type.file_type
-                                    == simeta::detection::coverart::constants::JPG_TYPE
-                                {
-                                    (file_type, simodels::types::CoverArtType::JpgExtension)
-                                } else if file_type.file_type
-                                    == simeta::detection::coverart::constants::PNG_TYPE
-                                {
-                                    (file_type, simodels::types::CoverArtType::PngExtension)
-                                } else {
-                                    return (
-                                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                                        axum::response::Response::default(),
-                                    );
-                                }
-                            }
+        let key = format!("coverart-{}", coverart.id);
+        let data = match get_from_cache(&key).await {
+            Ok(data) => {
+                if data.is_empty() {
+                    match download_coverart_from_object_storage(&coverart).await {
+                        Ok(data) => match add_to_cache(&key, &data).await {
+                            Ok(_) => data,
                             Err(err) => {
                                 eprintln!("Error: {err:?}");
                                 return (
-                                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                                    axum::response::Response::default(),
+                                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                                    AxumResponse::default(),
                                 );
                             }
-                        };
-                    let bytes = axum::body::Bytes::from(data);
-                    let mut response = bytes.into_response();
-                    let headers = response.headers_mut();
-                    let filename = simodels::coverart::generate_filename(img_type, true).unwrap();
-                    headers.insert(
-                        axum::http::header::CONTENT_TYPE,
-                        file_type.mime.parse().unwrap(),
-                    );
-                    headers.insert(
-                        axum::http::header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{filename}\"")
-                            .parse()
-                            .unwrap(),
-                    );
-
-                    (axum::http::StatusCode::OK, response)
+                        },
+                        Err(err) => {
+                            eprintln!("Error: {err:?}");
+                            return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+                        }
+                    }
+                } else {
+                    println!("Retrieved from cache");
+                    data
                 }
-                Err(_err) => (
-                    axum::http::StatusCode::NOT_FOUND,
-                    axum::response::Response::default(),
-                ),
-            },
-            Err(_err) => (
-                axum::http::StatusCode::NOT_FOUND,
-                axum::response::Response::default(),
-            ),
+            }
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                println!("Fetching from object storage");
+                match download_coverart_from_object_storage(&coverart).await {
+                    Ok(data) => match add_to_cache(&key, &data).await {
+                        Ok(_) => data,
+                        Err(err) => {
+                            eprintln!("Error: {err:?}");
+                            return (
+                                http::StatusCode::INTERNAL_SERVER_ERROR,
+                                AxumResponse::default(),
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        eprintln!("Error: {err:?}");
+                        return (http::StatusCode::NOT_FOUND, AxumResponse::default());
+                    }
+                }
+            }
+        };
+
+        let (file_type, img_type) = match simeta::detection::coverart::file_type_from_data(&data) {
+            Ok(file_type) => {
+                if file_type.file_type == simeta::detection::coverart::constants::JPEG_TYPE {
+                    (file_type, simodels::types::CoverArtType::JpegExtension)
+                } else if file_type.file_type == simeta::detection::coverart::constants::JPG_TYPE {
+                    (file_type, simodels::types::CoverArtType::JpgExtension)
+                } else if file_type.file_type == simeta::detection::coverart::constants::PNG_TYPE {
+                    (file_type, simodels::types::CoverArtType::PngExtension)
+                } else {
+                    return (
+                        http::StatusCode::INTERNAL_SERVER_ERROR,
+                        AxumResponse::default(),
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!("Error: {err:?}");
+                return (
+                    http::StatusCode::INTERNAL_SERVER_ERROR,
+                    AxumResponse::default(),
+                );
+            }
+        };
+        let bytes = axum::body::Bytes::from(data);
+        let mut response = bytes.into_response();
+        let headers = response.headers_mut();
+        let filename = simodels::coverart::generate_filename(img_type, true).unwrap();
+        headers.insert(http::header::CONTENT_TYPE, file_type.mime.parse().unwrap());
+        headers.insert(
+            http::header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{filename}\"")
+                .parse()
+                .unwrap(),
+        );
+
+        (http::StatusCode::OK, response)
+    }
+
+    async fn download_coverart_from_object_storage(
+        coverart: &simodels::coverart::CoverArt,
+    ) -> Result<Vec<u8>, Box<labyrinth::Error>> {
+        let lab_config = crate::util::maze::get_config();
+        let lr = labyrinth::Labyrinth { config: lab_config };
+        match lr.download(&coverart.file_key).await {
+            Ok(data) => Ok(data),
+            Err(err) => Err(err),
         }
+    }
+
+    async fn get_from_cache(cache_key: &str) -> Result<Vec<u8>, redis::RedisError> {
+        let info = match rds_conn_info().await {
+            Ok(info) => info,
+            Err(err) => return Err(err),
+        };
+
+        let client = match redis::Client::open(info) {
+            Ok(client) => client,
+            Err(err) => {
+                return Err(err);
+            }
+        };
+
+        let mut con = match client.get_connection() {
+            Ok(con) => con,
+            Err(err) => {
+                return Err(err);
+            }
+        };
+
+        let data: Vec<u8> = con.get(cache_key)?;
+        Ok(data)
+    }
+
+    async fn add_to_cache(cache_key: &str, data: &[u8]) -> Result<(), redis::RedisError> {
+        let info = match rds_conn_info().await {
+            Ok(info) => info,
+            Err(err) => return Err(err),
+        };
+
+        let client = match redis::Client::open(info) {
+            Ok(client) => client,
+            Err(err) => {
+                return Err(err);
+            }
+        };
+
+        let mut con = match client.get_multiplexed_async_connection().await {
+            Ok(con) => con,
+            Err(err) => {
+                return Err(err);
+            }
+        };
+
+        println!("Adding to the cache");
+        con.set(cache_key, data).await?;
+
+        Ok(())
+    }
+
+    async fn rds_conn_info() -> Result<redis::ConnectionInfo, redis::RedisError> {
+        let env_address = sienvy::environment::get_env("REDIS_HOST");
+        let env_port = sienvy::environment::get_env("REDIS_PORT");
+        let env_username = sienvy::environment::get_env("REDIS_USERNAME");
+        let env_password = sienvy::environment::get_env("REDIS_PASSWORD");
+        let address = env_address.value;
+        let username = env_username.value;
+        let password = env_password.value;
+        let port = env_port.value.parse::<u16>().unwrap_or(6379);
+        let info = match ConnectionAddr::Tcp(address.to_string(), port).into_connection_info() {
+            Ok(info) => &info.set_redis_settings(
+                RedisConnectionInfo::default()
+                    .set_username(username)
+                    .set_password(password)
+                    .set_db(0),
+            ),
+            Err(err) => {
+                return Err(err);
+            }
+        };
+
+        Ok(info.clone())
     }
 }

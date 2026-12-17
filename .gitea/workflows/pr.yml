@@ -87,6 +87,10 @@ jobs:
           S3_BUCKET_NAME: ${{ env.S3_BUCKET }}
           S3_ENDPOINT_URL: "${{ secrets.S3_CI_ENDPOINT_URL }}"
           AWS_S3_FORCE_PATH_STYLE: "true"
+          REDIS_USERNAME: ${{ secrets.VCS_REDIS_USERNAME }}
+          REDIS_PASSWORD: ${{ secrets.VCS_REDIS_PASSWORD }}
+          REDIS_HOST: ${{ secrets.VCS_REDIS_HOST }}
+          REDIS_PORT: ${{ secrets.VCS_REDIS_PORT }}
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.MYREPO_TOKEN }}" > ~/.ssh/soaricarus_models_deploy_key
